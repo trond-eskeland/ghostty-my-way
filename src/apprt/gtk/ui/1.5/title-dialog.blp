@@ -12,7 +12,20 @@ template $GhosttyTitleDialog: Adw.AlertDialog {
   default-response: "ok";
   focus-widget: entry;
 
-  extra-child: Entry entry {
-    activates-default: true;
+  extra-child: Box {
+    orientation: vertical;
+    spacing: 12;
+
+    Entry entry {
+      activates-default: true;
+    }
+
+    // Tab colors, only shown when the dialog edits a tab.
+    Box swatches {
+      orientation: horizontal;
+      spacing: 6;
+      halign: center;
+      visible: false;
+    }
   };
 }

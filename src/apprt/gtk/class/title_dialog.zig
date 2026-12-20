@@ -9,6 +9,8 @@ const gresource = @import("../build/gresource.zig");
 const i18n = @import("../../../os/main.zig").i18n;
 const ext = @import("../ext.zig");
 const Common = @import("../class.zig").Common;
+const Tab = @import("tab.zig").Tab;
+const tab_color_dialog = @import("tab_color_dialog.zig");
 
 const log = std.log.scoped(.gtk_ghostty_title_dialog);
 
@@ -77,19 +79,59 @@ pub const TitleDialog = extern struct {
         /// The initial value of the entry field.
         initial_value: ?[:0]const u8 = null,
 
+        /// The tab whose color the dialog also edits, if any. Picking a
+        /// color applies it right away; cancelling restores `tab_color`.
+        tab: ?*Tab = null,
+
+        /// The tab's color when the dialog was created.
+        tab_color: ?adw.AccentColor = null,
+
         // Template bindings
         target: Target,
         entry: *gtk.Entry,
+        swatches: *gtk.Box,
 
         pub var offset: c_int = 0;
     };
 
     fn init(self: *Self, _: *Class) callconv(.c) void {
         gtk.Widget.initTemplate(self.as(gtk.Widget));
+        _ = gtk.Widget.signals.map.connect(
+            self.private().entry.as(gtk.Widget),
+            *Self,
+            entryMapped,
+            self,
+            .{},
+        );
     }
 
     pub fn new(target: Target, initial_value: ?[:0]const u8) *Self {
         return gobject.ext.newInstance(Self, .{ .target = target, .@"initial-value" = initial_value });
+    }
+
+    /// A dialog for the title of `tab` that also offers the tab colors.
+    pub fn newForTab(tab: *Tab, initial_value: ?[:0]const u8) *Self {
+        const self = new(.tab, initial_value);
+        const priv = self.private();
+        priv.tab = tab.ref();
+        priv.tab_color = tab.getTabColor();
+        tab_color_dialog.appendSwatchButtons(
+            Self,
+            priv.swatches,
+            priv.tab_color,
+            self,
+            colorPicked,
+        );
+        priv.swatches.as(gtk.Widget).setVisible(1);
+        return self;
+    }
+
+    fn colorPicked(self: *Self, color: ?adw.AccentColor) void {
+        const priv = self.private();
+        if (priv.tab) |tab| tab.setTabColor(color);
+
+        // Back to the entry, so typing and Enter still edit the title.
+        _ = priv.entry.grabFocusWithoutSelecting();
     }
 
     pub fn present(self: *Self, parent_: *gtk.Widget) void {
@@ -126,19 +168,50 @@ pub const TitleDialog = extern struct {
         );
     }
 
+    /// The template focuses the entry, but without selecting the title,
+    /// and when the dialog is opened from a context menu the focus moves
+    /// on to the default button once the menu has closed. Focus the entry
+    /// once it is shown and things have settled, with the title selected
+    /// so that typing replaces it.
+    fn entryMapped(_: *gtk.Widget, self: *Self) callconv(.c) void {
+        _ = glib.idleAddFull(
+            glib.PRIORITY_DEFAULT_IDLE,
+            focusEntry,
+            self.ref(),
+            unrefSelf,
+        );
+    }
+
+    fn focusEntry(ud: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return 0));
+        const entry = self.private().entry;
+        _ = entry.as(gtk.Widget).grabFocus();
+        entry.as(gtk.Editable).selectRegion(0, -1);
+        return 0;
+    }
+
+    fn unrefSelf(ud: ?*anyopaque) callconv(.c) void {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return));
+        self.unref();
+    }
+
     fn alertDialogReady(
         _: ?*gobject.Object,
         result: *gio.AsyncResult,
         ud: ?*anyopaque,
     ) callconv(.c) void {
         const self: *Self = @ptrCast(@alignCast(ud));
+        const priv = self.private();
         const response = self.as(adw.AlertDialog).chooseFinish(result);
 
-        // If we didn't hit "okay" then we do nothing.
-        if (std.mem.orderZ(u8, "ok", response) != .eq) return;
+        // If we didn't hit "okay" then we only undo a color preview.
+        if (std.mem.orderZ(u8, "ok", response) != .eq) {
+            if (priv.tab) |tab| tab.setTabColor(priv.tab_color);
+            return;
+        }
 
         // Emit our signal with the new title.
-        const title = std.mem.span(self.private().entry.getBuffer().getText());
+        const title = std.mem.span(priv.entry.getBuffer().getText());
         signals.set.impl.emit(
             self,
             null,
@@ -148,6 +221,12 @@ pub const TitleDialog = extern struct {
     }
 
     fn dispose(self: *Self) callconv(.c) void {
+        const priv = self.private();
+        if (priv.tab) |tab| {
+            tab.unref();
+            priv.tab = null;
+        }
+
         gtk.Widget.disposeTemplate(
             self.as(gtk.Widget),
             getGObjectType(),
@@ -198,6 +277,7 @@ pub const TitleDialog = extern struct {
 
             // Bindings
             class.bindTemplateChildPrivate("entry", .{});
+            class.bindTemplateChildPrivate("swatches", .{});
 
             // Properties
             gobject.ext.registerProperties(class, &.{

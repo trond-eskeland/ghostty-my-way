@@ -298,7 +298,7 @@ pub const Tab = extern struct {
 
     pub fn promptTabTitle(self: *Self) void {
         const priv = self.private();
-        const dialog = TitleDialog.new(.tab, priv.title_override orelse priv.title);
+        const dialog = TitleDialog.newForTab(self, priv.title_override orelse priv.title);
         _ = TitleDialog.signals.set.connect(
             dialog,
             *Self,

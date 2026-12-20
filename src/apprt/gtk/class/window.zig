@@ -296,6 +296,12 @@ pub const Window = extern struct {
         /// setup by `setup-menu`.
         context_menu_page: ?*adw.TabPage = null,
 
+        /// The tab under the last press in the tab bar, so that a double
+        /// click is only one if both clicks hit the same tab (the first
+        /// may close a tab and move another under the pointer). Only
+        /// compared, never dereferenced: the tab may be gone.
+        tab_bar_press_tab: ?*Tab = null,
+
         /// The manually overridden title.
         title_override: ?[:0]const u8 = null,
 
@@ -371,6 +377,23 @@ pub const Window = extern struct {
 
         // Initialize our actions
         self.initActionMap();
+
+        // Double-clicking a tab prompts for its title. The gesture is
+        // added here because AdwTabBar does not take event controllers
+        // as template children. It sees clicks before the tabs do.
+        {
+            const gesture = gtk.GestureClick.new();
+            gesture.as(gtk.GestureSingle).setButton(gdk.BUTTON_PRIMARY);
+            gesture.as(gtk.EventController).setPropagationPhase(.capture);
+            _ = gtk.GestureClick.signals.pressed.connect(
+                gesture,
+                *Self,
+                tabBarPressed,
+                self,
+                .{},
+            );
+            priv.tab_bar.as(gtk.Widget).addController(gesture.as(gtk.EventController));
+        }
 
         // Start states based on config.
         if (config.maximize) self.as(gtk.Window).maximize();
@@ -1908,6 +1931,62 @@ pub const Window = extern struct {
             self.as(gtk.Window).close();
         }
     }
+
+    /// Double-clicking a tab opens the prompt for its title.
+    fn tabBarPressed(
+        gesture: *gtk.GestureClick,
+        n_press: c_int,
+        x: f64,
+        y: f64,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        const tab_ = self.tabBarTabAt(x, y);
+        const previous = priv.tab_bar_press_tab;
+        priv.tab_bar_press_tab = tab_;
+
+        if (n_press != 2) return;
+        const tab = tab_ orelse return;
+        if (tab != previous) return;
+
+        // The tab itself doesn't need to see the second click.
+        _ = gesture.as(gtk.Gesture).setState(.claimed);
+
+        // The first click may have focused the tab in the tab bar. Focus
+        // its terminal instead, which is where the dialog returns focus
+        // to when it closes.
+        if (tab.getActiveSurface()) |surface| surface.grabFocus();
+        tab.promptTabTitle();
+    }
+
+    /// The tab shown at (x, y) in the tab bar, or null if that is empty
+    /// space or a button, such as the close button of a tab.
+    fn tabBarTabAt(self: *Self, x: f64, y: f64) ?*Tab {
+        // The widget of a tab, AdwTab, is private to libadwaita, so we
+        // look it up by name. It exists once the tab bar has shown a tab.
+        const tab_type = gobject.typeFromName("AdwTab");
+        if (tab_type == 0) return null;
+
+        const bar = self.private().tab_bar.as(gtk.Widget);
+        var current: ?*gtk.Widget = bar.pick(x, y, .{});
+        while (current) |widget| : (current = widget.getParent()) {
+            if (widget == bar) return null;
+            if (gobject.ext.isA(widget, gtk.Button)) return null;
+            if (gobject.typeCheckInstanceIsA(
+                gobject.ext.as(gobject.TypeInstance, widget),
+                tab_type,
+            ) == 0) continue;
+
+            var value = gobject.ext.Value.new(?*adw.TabPage);
+            defer value.unset();
+            widget.as(gobject.Object).getProperty("page", &value);
+            const page = gobject.ext.Value.get(&value, ?*adw.TabPage) orelse return null;
+            return gobject.ext.cast(Tab, page.getChild());
+        }
+
+        return null;
+    }
+
     fn setupTabMenu(
         _: *adw.TabView,
         page: ?*adw.TabPage,

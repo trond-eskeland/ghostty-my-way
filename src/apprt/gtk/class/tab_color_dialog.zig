@@ -22,6 +22,82 @@ const choices = choices: {
     break :choices &final;
 };
 
+/// Append one toggle button per color choice to `box`, with the button for
+/// `current` active. Clicking a button calls `onPick` with `ctx` and the
+/// button's color. `ctx` must outlive the buttons.
+pub fn appendSwatchButtons(
+    comptime Ctx: type,
+    box: *gtk.Box,
+    current: ?adw.AccentColor,
+    ctx: *Ctx,
+    comptime onPick: fn (*Ctx, ?adw.AccentColor) void,
+) void {
+    const Pick = struct {
+        ctx: *Ctx,
+        color: ?adw.AccentColor,
+
+        fn clicked(_: *gtk.Button, ud: *@This()) callconv(.c) void {
+            onPick(ud.ctx, ud.color);
+        }
+
+        fn destroy(ud: *@This()) callconv(.c) void {
+            glib.ext.destroy(ud);
+        }
+    };
+
+    var group: ?*gtk.ToggleButton = null;
+    for (choices) |color| {
+        const tooltip: [*:0]const u8 = if (color) |accent| switch (accent) {
+            .blue => i18n._("Blue"),
+            .teal => i18n._("Teal"),
+            .green => i18n._("Green"),
+            .yellow => i18n._("Yellow"),
+            .orange => i18n._("Orange"),
+            .red => i18n._("Red"),
+            .pink => i18n._("Pink"),
+            .purple => i18n._("Purple"),
+            .slate => i18n._("Slate"),
+            // `choices` holds only the named accent colors.
+            _ => unreachable,
+        } else i18n._("None");
+
+        const swatch = TabColorSwatch.new(color);
+        const button = gtk.ToggleButton.new();
+        if (group) |g| {
+            button.setGroup(g);
+        } else {
+            group = button;
+        }
+        button.setActive(@intFromBool(color == current));
+        button.as(gtk.Button).setChild(swatch.as(gtk.Widget));
+        button.as(gtk.Widget).addCssClass("flat");
+        button.as(gtk.Widget).addCssClass("circular");
+        button.as(gtk.Widget).setTooltipText(tooltip);
+
+        var label_value = std.mem.zeroes(gobject.Value);
+        gtk.AccessibleProperty.initValue(.label, &label_value);
+        defer label_value.unset();
+        label_value.setString(tooltip);
+        var props = [_]gtk.AccessibleProperty{.label};
+        button.as(gtk.Accessible).updatePropertyValue(1, &props, @ptrCast(&label_value));
+
+        const ud = glib.ext.create(Pick);
+        ud.* = .{
+            .ctx = ctx,
+            .color = color,
+        };
+        _ = gtk.Button.signals.clicked.connect(
+            button.as(gtk.Button),
+            *Pick,
+            Pick.clicked,
+            ud,
+            .{ .destroyData = Pick.destroy },
+        );
+
+        box.append(button.as(gtk.Widget));
+    }
+}
+
 /// Dialog to pick a per-tab color indicator.
 pub const TabColorDialog = extern struct {
     const Self = @This();
@@ -56,59 +132,12 @@ pub const TabColorDialog = extern struct {
     fn populateSwatches(self: *Self) void {
         const priv = self.private();
         const tab = priv.tab orelse return;
-        const current = tab.getTabColor();
+        appendSwatchButtons(Self, priv.swatches, tab.getTabColor(), self, colorPicked);
+    }
 
-        var group: ?*gtk.ToggleButton = null;
-        for (choices) |color| {
-            const tooltip: [*:0]const u8 = if (color) |accent| switch (accent) {
-                .blue => i18n._("Blue"),
-                .teal => i18n._("Teal"),
-                .green => i18n._("Green"),
-                .yellow => i18n._("Yellow"),
-                .orange => i18n._("Orange"),
-                .red => i18n._("Red"),
-                .pink => i18n._("Pink"),
-                .purple => i18n._("Purple"),
-                .slate => i18n._("Slate"),
-                // `choices` holds only the named accent colors.
-                _ => unreachable,
-            } else i18n._("None");
-
-            const swatch = TabColorSwatch.new(color);
-            const button = gtk.ToggleButton.new();
-            if (group) |g| {
-                button.setGroup(g);
-            } else {
-                group = button;
-            }
-            button.setActive(@intFromBool(color == current));
-            button.as(gtk.Button).setChild(swatch.as(gtk.Widget));
-            button.as(gtk.Widget).addCssClass("flat");
-            button.as(gtk.Widget).addCssClass("circular");
-            button.as(gtk.Widget).setTooltipText(tooltip);
-
-            var label_value = std.mem.zeroes(gobject.Value);
-            gtk.AccessibleProperty.initValue(.label, &label_value);
-            defer label_value.unset();
-            label_value.setString(tooltip);
-            var props = [_]gtk.AccessibleProperty{.label};
-            button.as(gtk.Accessible).updatePropertyValue(1, &props, @ptrCast(&label_value));
-
-            const ud = glib.ext.create(ColorPick);
-            ud.* = .{
-                .dialog = self,
-                .color = color,
-            };
-            _ = gtk.Button.signals.clicked.connect(
-                button.as(gtk.Button),
-                *ColorPick,
-                colorPickClicked,
-                ud,
-                .{ .destroyData = colorPickDestroy },
-            );
-
-            priv.swatches.append(button.as(gtk.Widget));
-        }
+    fn colorPicked(self: *Self, color: ?adw.AccentColor) void {
+        if (self.private().tab) |tab| tab.setTabColor(color);
+        self.as(adw.Dialog).forceClose();
     }
 
     pub fn present(self: *Self, parent_: *gtk.Widget) void {
@@ -126,22 +155,6 @@ pub const TabColorDialog = extern struct {
             parent_;
 
         self.as(adw.AlertDialog).choose(parent, null, null, null);
-    }
-
-    const ColorPick = struct {
-        dialog: *Self,
-        color: ?adw.AccentColor,
-    };
-
-    fn colorPickClicked(_: *gtk.Button, ud: *ColorPick) callconv(.c) void {
-        if (ud.dialog.private().tab) |tab| {
-            tab.setTabColor(ud.color);
-        }
-        ud.dialog.as(adw.Dialog).forceClose();
-    }
-
-    fn colorPickDestroy(ud: *ColorPick) callconv(.c) void {
-        glib.ext.destroy(ud);
     }
 
     fn dispose(self: *Self) callconv(.c) void {
